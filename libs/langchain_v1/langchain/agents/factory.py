@@ -2244,8 +2244,18 @@ def _make_tools_to_model_edge(
             for c in last_ai_message.tool_calls
             if (name := executed_by_id.get(c["id"] or "", c["name"])) in tool_node.tools_by_name
         ]
-        if executed_names and all(
-            tool_node.tools_by_name[name].return_direct for name in executed_names
+        # A tool registered at runtime by middleware (not in `tool_node`) has
+        # executed if it produced a tool message. Its `return_direct` is not
+        # known here, so treat it as non-direct and keep the loop going rather
+        # than letting the static tools in the batch decide on their own.
+        executed_runtime_tool = any(
+            t.name not in tool_node.tools_by_name and t.name not in structured_output_tools
+            for t in tool_messages
+        )
+        if (
+            executed_names
+            and not executed_runtime_tool
+            and all(tool_node.tools_by_name[name].return_direct for name in executed_names)
         ):
             return end_destination
 
