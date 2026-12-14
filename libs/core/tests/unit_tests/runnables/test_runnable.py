@@ -4208,6 +4208,82 @@ def test_runnable_lambda_stream() -> None:
     assert output == list(llm_res)
 
 
+def test_runnable_lambda_transform_empty_input() -> None:
+    """An empty input stream yields nothing and does not call the function."""
+    calls: list[Any] = []
+
+    def func(x: str) -> str:
+        calls.append(x)
+        return x.upper()
+
+    def gen_func(x: str) -> Iterator[str]:
+        calls.append(x)
+        yield x.upper()
+
+    assert list(RunnableLambda(func).transform(iter([]))) == []
+    assert list(RunnableLambda(gen_func).transform(iter([]))) == []
+
+    def empty_gen(_: Iterator[str]) -> Iterator[str]:
+        yield from ()
+
+    chain: Runnable[str, str] = RunnableGenerator(empty_gen) | RunnableLambda(func)
+    assert list(chain.stream("hi")) == []
+    assert calls == []
+
+    # A single falsy chunk is still real input and must reach the function.
+    assert list(RunnableLambda(func).transform(iter([""]))) == [""]
+    assert calls == [""]
+
+
+async def test_runnable_lambda_atransform_empty_input() -> None:
+    """An empty async input stream yields nothing and does not call the function."""
+    calls: list[Any] = []
+
+    def func(x: str) -> str:
+        calls.append(x)
+        return x.upper()
+
+    async def afunc(x: str) -> str:
+        calls.append(x)
+        return x.upper()
+
+    async def agen_func(x: str) -> AsyncIterator[str]:
+        calls.append(x)
+        yield x.upper()
+
+    async def empty_input() -> AsyncIterator[str]:
+        items: list[str] = []
+        for item in items:
+            yield item
+
+    for fn in (func, afunc, agen_func):
+        assert [c async for c in RunnableLambda(fn).atransform(empty_input())] == []
+
+    async def aempty_gen(_: AsyncIterator[str]) -> AsyncIterator[str]:
+        items: list[str] = []
+        for item in items:
+            yield item
+
+    chain: Runnable[str, str] = RunnableGenerator(aempty_gen) | RunnableLambda(afunc)
+    assert [c async for c in chain.astream("hi")] == []
+    assert calls == []
+
+
+async def test_runnable_lambda_atransform_empty_input_sync_generator() -> None:
+    """Streaming a sync generator asynchronously still raises on empty input."""
+
+    def gen_func(x: str) -> Iterator[str]:
+        yield x
+
+    async def empty_input() -> AsyncIterator[str]:
+        items: list[str] = []
+        for item in items:
+            yield item
+
+    with pytest.raises(TypeError, match="Cannot stream from a generator function"):
+        _ = [c async for c in RunnableLambda(gen_func).atransform(empty_input())]
+
+
 def test_runnable_lambda_stream_with_callbacks() -> None:
     """Test that stream works for RunnableLambda when using callbacks."""
     tracer = FakeTracer()
