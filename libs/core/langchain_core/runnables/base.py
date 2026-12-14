@@ -5369,7 +5369,6 @@ class RunnableLambda(Runnable[Input, Output]):
         config: RunnableConfig,
         **kwargs: Any,
     ) -> Iterator[Output]:
-        final: Input
         accumulated_input = _ChunkAccumulator(stop_after_unaddable=False)
         got_first_val = False
         for ichunk in chunks:
@@ -5379,8 +5378,10 @@ class RunnableLambda(Runnable[Input, Output]):
             # So we'll iterate until we get to the last chunk!
             accumulated_input.add(ichunk)
             got_first_val = True
-        if got_first_val:
-            final = accumulated_input.value
+        if not got_first_val:
+            # Empty input stream: there is nothing to call the function with.
+            return
+        final = accumulated_input.value
 
         if inspect.isgeneratorfunction(self.func):
             accumulated_output = _ChunkAccumulator(stop_after_unaddable=False)
@@ -5453,7 +5454,6 @@ class RunnableLambda(Runnable[Input, Output]):
         config: RunnableConfig,
         **kwargs: Any,
     ) -> AsyncIterator[Output]:
-        final: Input
         accumulated_input = _ChunkAccumulator(stop_after_unaddable=False)
         got_first_val = False
         async for ichunk in chunks:
@@ -5463,8 +5463,6 @@ class RunnableLambda(Runnable[Input, Output]):
             # So we'll iterate until we get to the last chunk!
             accumulated_input.add(ichunk)
             got_first_val = True
-        if got_first_val:
-            final = accumulated_input.value
 
         if hasattr(self, "afunc"):
             afunc = self.afunc
@@ -5491,6 +5489,13 @@ class RunnableLambda(Runnable[Input, Output]):
                 return await run_in_executor(config, func, *args, **kwargs)
 
             afunc = f
+
+        if not got_first_val:
+            # Empty input stream: there is nothing to call the function with.
+            # This check comes after the mode check above so that streaming a
+            # sync generator function asynchronously still raises TypeError.
+            return
+        final = accumulated_input.value
 
         if is_async_generator(afunc):
             accumulated_output = _ChunkAccumulator(stop_after_unaddable=False)
