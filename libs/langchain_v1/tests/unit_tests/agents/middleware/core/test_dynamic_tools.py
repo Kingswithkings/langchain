@@ -419,3 +419,68 @@ async def test_dynamic_tool_chained_middleware(*, use_async: bool) -> None:
     # Verify middleware chain was called
     assert "first_model" in call_log
     assert "first_tool" in call_log
+
+
+@tool(return_direct=True)
+def direct_static_tool(value: str) -> str:
+    """A static tool that returns its result directly."""
+    return f"Direct result: {value}"
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_mixed_batch_with_direct_static_and_dynamic_tool(*, use_async: bool) -> None:
+    """A non-direct runtime tool keeps the loop going in a mixed batch (#41480).
+
+    `direct_static_tool` has `return_direct=True` but `dynamic_tool` does not, so
+    after both run the model must be called again, as it is when both tools are
+    registered up front.
+    """
+    model = FakeToolCallingModel(
+        tool_calls=[
+            [
+                ToolCall(name="direct_static_tool", args={"value": "a"}, id="1"),
+                ToolCall(name="dynamic_tool", args={"value": "b"}, id="2"),
+            ],
+            [],
+        ]
+    )
+
+    agent = create_agent(
+        model=model,
+        tools=[direct_static_tool],
+        middleware=[DynamicToolMiddleware()],
+        checkpointer=InMemorySaver(),
+    )
+
+    result = await invoke_agent(agent, "Use both tools", use_async=use_async)
+
+    assert {m.name for m in get_tool_messages(result)} == {
+        "direct_static_tool",
+        "dynamic_tool",
+    }
+    # The agent went back to the model after the tools ran.
+    assert model.index == 2
+    assert result["messages"][-1].type == "ai"
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_direct_static_tool_alone_still_returns_directly(*, use_async: bool) -> None:
+    """With dynamic tools registered, an all-direct batch still ends the run."""
+    model = FakeToolCallingModel(
+        tool_calls=[
+            [ToolCall(name="direct_static_tool", args={"value": "a"}, id="1")],
+            [],
+        ]
+    )
+
+    agent = create_agent(
+        model=model,
+        tools=[direct_static_tool],
+        middleware=[DynamicToolMiddleware()],
+        checkpointer=InMemorySaver(),
+    )
+
+    result = await invoke_agent(agent, "Use the direct tool", use_async=use_async)
+
+    assert model.index == 1
+    assert isinstance(result["messages"][-1], ToolMessage)
