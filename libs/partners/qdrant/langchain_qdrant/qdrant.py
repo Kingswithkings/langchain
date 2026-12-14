@@ -861,13 +861,16 @@ class QdrantVectorStore(VectorStore):
         """Delete documents by their ids.
 
         Args:
-            ids: List of ids to delete.
+            ids: List of ids to delete. If `None` or empty, nothing is deleted.
             **kwargs: Other keyword arguments that subclasses might use.
 
         Returns:
-            True if deletion is successful, `False` otherwise.
+            True if deletion is successful, `False` otherwise (including when
+                no ids are given).
 
         """
+        if not ids:
+            return False
         result = self.client.delete(
             collection_name=self.collection_name,
             points_selector=ids,
