@@ -13,6 +13,7 @@ from langchain_core.language_models._compat_bridge import (
     achunks_to_events,
     amessage_to_events,
     chunks_to_events,
+    finalize_tool_call_chunk,
     message_to_events,
 )
 from langchain_core.language_models.chat_model_stream import (
@@ -107,6 +108,58 @@ def test_finalize_block_server_tool_call_chunk_invalid_json() -> None:
     invalid = cast("InvalidToolCall", result)
     assert invalid["type"] == "invalid_tool_call"
     assert invalid.get("error") is not None
+
+
+@pytest.mark.parametrize("raw_args", ["null", "123", "[1, 2]", "true", '"x"'])
+@pytest.mark.parametrize("finalized_type", ["tool_call", "server_tool_call"])
+def test_finalize_tool_call_chunk_non_object_json_is_invalid(
+    raw_args: str, finalized_type: str
+) -> None:
+    result = finalize_tool_call_chunk(
+        raw_args=raw_args,
+        id_="call_1",
+        name="my_tool",
+        extras={"extra_field": 1},
+        finalized_type=finalized_type,
+    )
+    invalid = cast("InvalidToolCall", result)
+    assert invalid["type"] == "invalid_tool_call"
+    assert invalid["args"] == raw_args
+    assert invalid["id"] == "call_1"
+    assert invalid["name"] == "my_tool"
+    assert "must be a JSON object" in (invalid.get("error") or "")
+    assert invalid.get("extra_field") == 1
+
+
+def test_finalize_tool_call_chunk_non_object_json_builds_ai_message() -> None:
+    """Regression for #42411: the finalized block must not break AIMessage."""
+    result = finalize_tool_call_chunk(
+        raw_args="null",
+        id_="call_1",
+        name="my_tool",
+        extras={},
+        finalized_type="tool_call",
+    )
+    invalid = cast("InvalidToolCall", result)
+    msg = AIMessage(content="", invalid_tool_calls=[invalid])
+    assert msg.tool_calls == []
+    assert msg.invalid_tool_calls[0]["args"] == "null"
+
+
+@pytest.mark.parametrize("raw_args", [None, ""])
+def test_finalize_tool_call_chunk_empty_args_is_empty_dict(
+    raw_args: str | None,
+) -> None:
+    result = finalize_tool_call_chunk(
+        raw_args=raw_args,
+        id_="call_1",
+        name="my_tool",
+        extras={},
+        finalized_type="tool_call",
+    )
+    tool_call = cast("ToolCall", result)
+    assert tool_call["type"] == "tool_call"
+    assert tool_call["args"] == {}
 
 
 def test_isolate_usage_present() -> None:
