@@ -1221,8 +1221,12 @@ class QdrantVectorStore(VectorStore):
 
         if isinstance(dense_embeddings, Embeddings):
             vector_size = len(dense_embeddings.embed_documents(["dummy_text"])[0])
-        elif isinstance(dense_embeddings, list):
-            vector_size = len(dense_embeddings)
+        elif isinstance(dense_embeddings, list) or hasattr(
+            dense_embeddings, "__array__"
+        ):
+            # Plain lists and array-likes such as `numpy.ndarray`, which
+            # qdrant-client accepts as query vectors.
+            vector_size = len(dense_embeddings)  # type: ignore[arg-type]
         else:
             msg = "Invalid `embeddings` type."
             raise TypeError(msg)
