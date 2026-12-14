@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 from langchain_core.documents import Document
 from qdrant_client import models
@@ -64,6 +65,24 @@ def test_similarity_search_by_vector(
     embeddings = ConsistentFakeEmbeddings().embed_query("foo")
     output = docsearch.similarity_search_by_vector(embeddings, k=1)
     assert_documents_equals(output, [Document(page_content="foo")])
+
+
+@pytest.mark.parametrize("location", qdrant_locations())
+@pytest.mark.parametrize("vector_name", ["", "my-vector"])
+def test_similarity_search_by_vector_numpy(location: str, vector_name: str) -> None:
+    """Search accepts a `numpy.ndarray` query vector (#42420)."""
+    texts = ["foo", "bar", "baz"]
+    docsearch = QdrantVectorStore.from_texts(
+        texts,
+        ConsistentFakeEmbeddings(),
+        location=location,
+        vector_name=vector_name,
+    )
+    embedding = np.array(ConsistentFakeEmbeddings().embed_query("foo"))
+    output = docsearch.similarity_search_by_vector(embedding, k=1)  # type: ignore[arg-type]
+    assert_documents_equals(output, [Document(page_content="foo")])
+    scored = docsearch.similarity_search_with_score_by_vector(embedding, k=1)  # type: ignore[arg-type]
+    assert_documents_equals([scored[0][0]], [Document(page_content="foo")])
 
 
 @pytest.mark.parametrize("location", qdrant_locations())
