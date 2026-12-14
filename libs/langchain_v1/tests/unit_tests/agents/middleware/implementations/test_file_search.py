@@ -1,6 +1,7 @@
 """Unit tests for file search middleware."""
 
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -141,6 +142,39 @@ class TestFilesystemGrepSearch:
 
 class TestFilesystemGlobSearch:
     """Tests for filesystem-backed glob search."""
+
+    def test_glob_empty_pattern_returns_error(self, tmp_path: Path) -> None:
+        """An empty pattern is returned as a tool error, not raised (#42398)."""
+        (tmp_path / "app.py").write_text("content", encoding="utf-8")
+
+        middleware = FilesystemFileSearchMiddleware(root_path=str(tmp_path))
+
+        assert isinstance(middleware.glob_search, StructuredTool)
+        assert middleware.glob_search.func is not None
+        result = middleware.glob_search.func(pattern="")
+
+        assert result.startswith("Invalid glob pattern:")
+
+    @pytest.mark.parametrize("pattern", ["**.py", "src/**.py"])
+    def test_glob_mixed_double_star_does_not_raise(self, tmp_path: Path, pattern: str) -> None:
+        """`**` mixed with other characters never crashes the tool (#42398).
+
+        Python < 3.13 rejects these patterns, which must surface as a tool error;
+        Python 3.13+ accepts them and treats `**` like `*`.
+        """
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "app.py").write_text("content", encoding="utf-8")
+
+        middleware = FilesystemFileSearchMiddleware(root_path=str(tmp_path))
+
+        assert isinstance(middleware.glob_search, StructuredTool)
+        assert middleware.glob_search.func is not None
+        result = middleware.glob_search.func(pattern=pattern)
+
+        if sys.version_info < (3, 13):
+            assert result.startswith("Invalid glob pattern:")
+        else:
+            assert isinstance(result, str)
 
     def test_glob_basic_pattern(self, tmp_path: Path) -> None:
         """Test basic glob pattern matching."""
