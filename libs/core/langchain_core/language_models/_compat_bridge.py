@@ -390,7 +390,8 @@ def finalize_tool_call_chunk(
 
     Returns:
         A `ToolCall`, `ServerToolCall`, or `InvalidToolCall` — the
-        latter when `raw_args` is non-empty but not valid JSON.
+        latter when `raw_args` is non-empty but not valid JSON, or is
+        valid JSON that is not an object.
     """
     raw = raw_args or "{}"
     try:
@@ -402,6 +403,22 @@ def finalize_tool_call_chunk(
             name=name,
             args=raw,
             error="Failed to parse tool call arguments as JSON",
+        )
+        invalid.update(extras)  # type: ignore[typeddict-item]
+        return invalid
+    if not isinstance(parsed, dict):
+        # Valid JSON that is not an object (e.g. `null`, `123`, `[1, 2]`)
+        # cannot be tool-call args, which must be a dict. Mirror
+        # `AIMessageChunk.init_tool_calls` and treat it as invalid.
+        invalid = InvalidToolCall(
+            type="invalid_tool_call",
+            id=id_,
+            name=name,
+            args=raw,
+            error=(
+                "Tool call arguments must be a JSON object, got "
+                f"{type(parsed).__name__}"
+            ),
         )
         invalid.update(extras)  # type: ignore[typeddict-item]
         return invalid
