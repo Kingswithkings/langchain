@@ -14,6 +14,7 @@ from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
+from pydantic import BaseModel
 
 from langchain.agents.factory import create_agent
 from langchain.agents.middleware.types import (
@@ -26,6 +27,7 @@ from langchain.agents.middleware.types import (
     OutputAgentState,
     ToolCallRequest,
 )
+from langchain.agents.structured_output import ToolStrategy
 from tests.unit_tests.agents.model import FakeToolCallingModel
 
 if TYPE_CHECKING:
@@ -484,3 +486,61 @@ async def test_direct_static_tool_alone_still_returns_directly(*, use_async: boo
 
     assert model.index == 1
     assert isinstance(result["messages"][-1], ToolMessage)
+
+
+class Answer(BaseModel):
+    """Final structured answer."""
+
+    summary: str
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_mixed_batch_with_dynamic_tool_and_structured_output(*, use_async: bool) -> None:
+    """With `ToolStrategy`, a mixed batch goes back to the model for the structured answer."""
+    model = FakeToolCallingModel(
+        tool_calls=[
+            [
+                ToolCall(name="direct_static_tool", args={"value": "a"}, id="1"),
+                ToolCall(name="dynamic_tool", args={"value": "b"}, id="2"),
+            ],
+            [ToolCall(name="Answer", args={"summary": "done"}, id="3")],
+        ]
+    )
+
+    agent = create_agent(
+        model=model,
+        tools=[direct_static_tool],
+        middleware=[DynamicToolMiddleware()],
+        response_format=ToolStrategy(Answer),
+        checkpointer=InMemorySaver(),
+    )
+
+    result = await invoke_agent(agent, "Use both tools", use_async=use_async)
+
+    assert model.index == 2
+    assert result["structured_response"] == Answer(summary="done")
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_direct_static_tool_alone_with_structured_output(*, use_async: bool) -> None:
+    """With `ToolStrategy`, an all-direct batch still ends without a structured answer."""
+    model = FakeToolCallingModel(
+        tool_calls=[
+            [ToolCall(name="direct_static_tool", args={"value": "a"}, id="1")],
+            [ToolCall(name="Answer", args={"summary": "unused"}, id="2")],
+        ]
+    )
+
+    agent = create_agent(
+        model=model,
+        tools=[direct_static_tool],
+        middleware=[DynamicToolMiddleware()],
+        response_format=ToolStrategy(Answer),
+        checkpointer=InMemorySaver(),
+    )
+
+    result = await invoke_agent(agent, "Use the direct tool", use_async=use_async)
+
+    assert model.index == 1
+    assert isinstance(result["messages"][-1], ToolMessage)
+    assert result.get("structured_response") is None
