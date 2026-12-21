@@ -1456,3 +1456,21 @@ def test_reasoning_effort_passed_to_client() -> None:
     ) as mock_completion:
         llm.invoke("Hello")
     assert mock_completion.call_args.kwargs["reasoning_effort"] == "high"
+
+
+def test_temperature_default_is_sent() -> None:
+    """The shipped default temperature is still sent to the API."""
+    llm = ChatMistralAI(model_name="mistral-large-latest")
+    assert llm._default_params["temperature"] == 0.7
+
+
+def test_temperature_none_is_omitted() -> None:
+    """`temperature=None` omits the field for models that reject it."""
+    llm = ChatMistralAI(model_name="mistral-5-flash", temperature=None)
+    assert "temperature" not in llm._default_params
+    assert "temperature" not in llm._client_params
+
+
+def test_temperature_explicit_value_is_sent() -> None:
+    llm = ChatMistralAI(model_name="mistral-5-flash", temperature=1.0)
+    assert llm._default_params["temperature"] == 1.0

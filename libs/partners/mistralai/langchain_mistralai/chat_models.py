@@ -660,7 +660,13 @@ class ChatMistralAI(BaseChatModel):
 
     model: str = Field(default="mistral-small", alias="model_name")
 
-    temperature: float = 0.7
+    temperature: float | None = 0.7
+    """Sampling temperature in the closed interval `[0.0, 1.0]`.
+
+    Set to `None` to omit `temperature` from requests, for models that control
+    it themselves (for example through `reasoning_effort`) and reject an
+    explicit value.
+    """
 
     max_tokens: int | None = None
 
