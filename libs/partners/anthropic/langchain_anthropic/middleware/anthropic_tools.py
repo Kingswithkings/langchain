@@ -118,6 +118,29 @@ def _is_within_allowed_prefix(normalized: str, prefixes: Sequence[str]) -> bool:
     return False
 
 
+def _get_insert_text(args: dict[str, Any]) -> str:
+    """Return the text for an `insert` command.
+
+    The memory tool sends the text as `insert_text`, while the text editor
+    tool sends it as `new_str`.
+
+    Args:
+        args: The tool call arguments.
+
+    Returns:
+        The text to insert.
+
+    Raises:
+        ValueError: If neither `insert_text` nor `new_str` is provided.
+    """
+    if "insert_text" in args:
+        return args["insert_text"]
+    if "new_str" in args:
+        return args["new_str"]
+    msg = "insert command requires `insert_text` (or `new_str`)"
+    raise ValueError(msg)
+
+
 def _validate_path(path: str, *, allowed_prefixes: Sequence[str] | None = None) -> str:
     """Validate and normalize file path for security.
 
@@ -220,6 +243,7 @@ class _StateClaudeFileToolMiddleware(AgentMiddleware):
             old_str: str | None = None,
             new_str: str | None = None,
             insert_line: int | None = None,
+            insert_text: str | None = None,
             new_path: str | None = None,
             view_range: list[int] | None = None,
         ) -> Command | str:
@@ -233,6 +257,7 @@ class _StateClaudeFileToolMiddleware(AgentMiddleware):
                 old_str: String to replace for str_replace command.
                 new_str: Replacement string for str_replace command.
                 insert_line: Line number for insert command.
+                insert_text: Text to insert for insert command (memory tool).
                 new_path: New path for rename command.
                 view_range: Line range `[start, end]` for view command.
 
@@ -251,6 +276,8 @@ class _StateClaudeFileToolMiddleware(AgentMiddleware):
                 args["new_str"] = new_str
             if insert_line is not None:
                 args["insert_line"] = insert_line
+            if insert_text is not None:
+                args["insert_text"] = insert_text
             if new_path is not None:
                 args["new_path"] = new_path
             if view_range is not None:
@@ -488,7 +515,7 @@ class _StateClaudeFileToolMiddleware(AgentMiddleware):
         """Handle insert command."""
         path = args["path"]
         insert_line = args["insert_line"]
-        text_to_insert = args["new_str"]
+        text_to_insert = _get_insert_text(args)
 
         normalized_path = _validate_path(path, allowed_prefixes=self.allowed_prefixes)
 
@@ -724,6 +751,7 @@ class _FilesystemClaudeFileToolMiddleware(AgentMiddleware):
             old_str: str | None = None,
             new_str: str | None = None,
             insert_line: int | None = None,
+            insert_text: str | None = None,
             new_path: str | None = None,
             view_range: list[int] | None = None,
         ) -> Command | str:
@@ -737,6 +765,7 @@ class _FilesystemClaudeFileToolMiddleware(AgentMiddleware):
                 old_str: String to replace for `str_replace` command.
                 new_str: Replacement string for `str_replace` command.
                 insert_line: Line number for insert command.
+                insert_text: Text to insert for insert command (memory tool).
                 new_path: New path for rename command.
                 view_range: Line range `[start, end]` for view command.
 
@@ -755,6 +784,8 @@ class _FilesystemClaudeFileToolMiddleware(AgentMiddleware):
                 args["new_str"] = new_str
             if insert_line is not None:
                 args["insert_line"] = insert_line
+            if insert_text is not None:
+                args["insert_text"] = insert_text
             if new_path is not None:
                 args["new_path"] = new_path
             if view_range is not None:
@@ -992,7 +1023,7 @@ class _FilesystemClaudeFileToolMiddleware(AgentMiddleware):
         """Handle insert command."""
         path = args["path"]
         insert_line = args["insert_line"]
-        text_to_insert = args["new_str"]
+        text_to_insert = _get_insert_text(args)
 
         full_path = self._validate_and_resolve_path(path)
 

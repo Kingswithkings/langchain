@@ -2,6 +2,7 @@
 
 import tempfile
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -11,6 +12,7 @@ from langgraph.types import Command
 
 from langchain_anthropic.middleware.anthropic_tools import (
     AnthropicToolsState,
+    FilesystemClaudeMemoryMiddleware,
     FilesystemClaudeTextEditorMiddleware,
     StateClaudeMemoryMiddleware,
     StateClaudeTextEditorMiddleware,
@@ -559,3 +561,97 @@ class TestSystemMessageHandling:
         assert captured_request.system_message is not None
         assert "Existing instructions." in captured_request.system_message.text
         assert custom_prompt in captured_request.system_message.text
+
+
+def _runtime(state: Any, tool_call_id: str) -> ToolRuntime:
+    return ToolRuntime(
+        context=None,
+        state=state,
+        config={},
+        stream_writer=lambda _: None,
+        tool_call_id=tool_call_id,
+        store=None,
+    )
+
+
+class TestMemoryInsertViaToolDispatch:
+    """The memory tool sends `insert` text as `insert_text`, not `new_str`."""
+
+    def test_state_memory_insert_text(self) -> None:
+        middleware = StateClaudeMemoryMiddleware()
+        state: AnthropicToolsState = {
+            "messages": [],
+            "memory_files": {
+                "/memories/todo.txt": {
+                    "content": ["line1", "line2"],
+                    "created_at": "2025-01-01T00:00:00",
+                    "modified_at": "2025-01-01T00:00:00",
+                }
+            },
+        }
+        (file_tool,) = middleware.tools
+
+        result = file_tool.invoke(
+            {
+                "command": "insert",
+                "path": "/memories/todo.txt",
+                "insert_line": 1,
+                "insert_text": "inserted",
+                "runtime": _runtime(state, "tc-insert-1"),
+            }
+        )
+
+        assert isinstance(result, Command)
+        assert result.update is not None
+        files = result.update["memory_files"]
+        assert files["/memories/todo.txt"]["content"] == [
+            "line1",
+            "inserted",
+            "line2",
+        ]
+
+    def test_filesystem_memory_insert_text(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            memory_file = Path(root) / "memories" / "todo.txt"
+            memory_file.parent.mkdir()
+            memory_file.write_text("line1\nline2")
+            middleware = FilesystemClaudeMemoryMiddleware(root_path=root)
+            (file_tool,) = middleware.tools
+
+            file_tool.invoke(
+                {
+                    "command": "insert",
+                    "path": "/memories/todo.txt",
+                    "insert_line": 0,
+                    "insert_text": "inserted",
+                    "runtime": _runtime({}, "tc-insert-2"),
+                }
+            )
+
+            assert memory_file.read_text() == "inserted\nline1\nline2"
+
+    def test_insert_without_text_returns_error(self) -> None:
+        middleware = StateClaudeMemoryMiddleware()
+        state: AnthropicToolsState = {
+            "messages": [],
+            "memory_files": {
+                "/memories/todo.txt": {
+                    "content": ["line1"],
+                    "created_at": "2025-01-01T00:00:00",
+                    "modified_at": "2025-01-01T00:00:00",
+                }
+            },
+        }
+        (file_tool,) = middleware.tools
+
+        result = file_tool.invoke(
+            {
+                "command": "insert",
+                "path": "/memories/todo.txt",
+                "insert_line": 0,
+                "runtime": _runtime(state, "tc-insert-3"),
+            }
+        )
+
+        assert isinstance(result, str)
+        assert "insert_text" in result
