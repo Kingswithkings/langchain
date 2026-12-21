@@ -5494,18 +5494,21 @@ class RunnableLambda(Runnable[Input, Output]):
 
         if is_async_generator(afunc):
             accumulated_output = _ChunkAccumulator(stop_after_unaddable=False)
-            async for chunk in cast(
-                "AsyncIterator[Output]",
-                acall_func_with_variable_args(
-                    cast("Callable[..., Any]", afunc),
-                    final,
-                    config,
-                    run_manager,
-                    **kwargs,
-                ),
-            ):
-                yield chunk
-                accumulated_output.add(chunk)
+            async with aclosing(
+                cast(
+                    "AsyncIterator[Output]",
+                    acall_func_with_variable_args(
+                        cast("Callable[..., Any]", afunc),
+                        final,
+                        config,
+                        run_manager,
+                        **kwargs,
+                    ),
+                )
+            ) as output_stream:
+                async for chunk in output_stream:
+                    yield chunk
+                    accumulated_output.add(chunk)
             output: Output | None = accumulated_output.value
         else:
             output = await acall_func_with_variable_args(
@@ -5544,13 +5547,18 @@ class RunnableLambda(Runnable[Input, Output]):
         config: RunnableConfig | None = None,
         **kwargs: Any | None,
     ) -> AsyncIterator[Output]:
-        async for output in self._atransform_stream_with_config(
-            input,
-            self._atransform,
-            ensure_config(config),
-            **kwargs,
-        ):
-            yield output
+        # `aclosing` forwards `aclose()` to the inner stream right away, so its
+        # cleanup and callbacks run now instead of whenever it is collected.
+        async with aclosing(
+            self._atransform_stream_with_config(
+                input,
+                self._atransform,
+                ensure_config(config),
+                **kwargs,
+            )
+        ) as stream:
+            async for output in stream:
+                yield output
 
     @override
     async def astream(
@@ -5562,8 +5570,9 @@ class RunnableLambda(Runnable[Input, Output]):
         async def input_aiter() -> AsyncIterator[Input]:
             yield input
 
-        async for chunk in self.atransform(input_aiter(), config, **kwargs):
-            yield chunk
+        async with aclosing(self.atransform(input_aiter(), config, **kwargs)) as stream:
+            async for chunk in stream:
+                yield chunk
 
 
 class RunnableEachBase(RunnableSerializable[Sequence[Input], list[Output]]):

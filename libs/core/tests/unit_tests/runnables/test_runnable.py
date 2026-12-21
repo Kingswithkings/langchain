@@ -6,6 +6,7 @@ import time
 import uuid
 import warnings
 from collections.abc import (
+    AsyncGenerator,
     AsyncIterator,
     Awaitable,
     Callable,
@@ -6484,3 +6485,56 @@ async def test_streaming_a_reasoning_block_then_text_adds_the_text_once(
     content = [{"type": "thinking", "thinking": "hmm"}, "Hello world"]
     assert received == [content]
     assert model_output.content == content
+
+
+class _RecordChainEvents(BaseCallbackHandler):
+    """Record chain start, end, and error events in order."""
+
+    def __init__(self) -> None:
+        self.events: list[str] = []
+
+    @override
+    def on_chain_start(self, *args: Any, **kwargs: Any) -> None:
+        self.events.append("start")
+
+    @override
+    def on_chain_end(self, *args: Any, **kwargs: Any) -> None:
+        self.events.append("end")
+
+    @override
+    def on_chain_error(self, error: BaseException, **kwargs: Any) -> None:
+        self.events.append(f"error:{type(error).__name__}")
+
+
+@pytest.mark.parametrize("method", ["astream", "atransform"])
+async def test_runnable_lambda_async_stream_aclose_is_forwarded(method: str) -> None:
+    """Closing an async stream early closes the inner generator right away."""
+    inner_closed = False
+
+    async def gen(_: int) -> AsyncIterator[int]:
+        nonlocal inner_closed
+        try:
+            yield 1
+            yield 2
+        finally:
+            inner_closed = True
+
+    handler = _RecordChainEvents()
+    runnable = RunnableLambda(gen)
+    config: RunnableConfig = {"callbacks": [handler]}
+
+    if method == "astream":
+        stream = runnable.astream(0, config)
+    else:
+
+        async def inputs() -> AsyncIterator[int]:
+            yield 0
+
+        stream = runnable.atransform(inputs(), config)
+
+    assert isinstance(stream, AsyncGenerator)
+    assert await anext(stream) == 1
+    await stream.aclose()
+
+    assert inner_closed
+    assert handler.events == ["start", "error:GeneratorExit"]
