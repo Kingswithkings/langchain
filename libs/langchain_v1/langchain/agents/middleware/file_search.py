@@ -314,7 +314,10 @@ class FilesystemFileSearchMiddleware(AgentMiddleware[AgentState[ResponseT], Cont
             result = subprocess.run(  # noqa: S603
                 cmd,
                 capture_output=True,
-                text=True,
+                # `rg --json` always writes UTF-8; don't decode with the locale
+                # encoding (e.g. cp1252 on Windows), which fails on non-ASCII.
+                encoding="utf-8",
+                errors="replace",
                 timeout=30,
                 check=False,
             )

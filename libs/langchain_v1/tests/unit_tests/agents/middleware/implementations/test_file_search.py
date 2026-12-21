@@ -1,5 +1,6 @@
 """Unit tests for file search middleware."""
 
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -59,6 +60,41 @@ class TestFilesystemGrepSearch:
         assert "--" in cmd
         separator_index = cmd.index("--")
         assert cmd[separator_index + 1] == "--pattern"
+
+    def test_ripgrep_output_decoded_as_utf8(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Non-ASCII ripgrep output must not depend on the locale encoding."""
+        target = tmp_path / "notes.txt"
+        target.write_text("café 日本語\n", encoding="utf-8")
+        middleware = FilesystemFileSearchMiddleware(root_path=str(tmp_path), use_ripgrep=True)
+
+        match = {
+            "type": "match",
+            "data": {
+                "path": {"text": str(target)},
+                "lines": {"text": "café 日本語\n"},
+                "line_number": 1,
+            },
+        }
+        raw_stdout = (json.dumps(match, ensure_ascii=False) + "\n").encode("utf-8")
+
+        class DummyResult:
+            def __init__(self, stdout: str) -> None:
+                self.stdout = stdout
+
+        def fake_run(*_args: Any, **kwargs: Any) -> DummyResult:
+            # Mimic `subprocess.run`: without an explicit encoding, `text=True`
+            # decodes with the locale encoding, simulated here as ASCII.
+            encoding = kwargs.get("encoding") or "ascii"
+            errors = kwargs.get("errors") or "strict"
+            return DummyResult(raw_stdout.decode(encoding, errors))
+
+        monkeypatch.setattr("langchain.agents.middleware.file_search.subprocess.run", fake_run)
+
+        results = middleware._ripgrep_search("caf", "/", None)
+
+        assert results == {"/notes.txt": [(1, "café 日本語")]}
 
     def test_grep_basic_search_python_fallback(self, tmp_path: Path) -> None:
         """Test basic grep search using Python fallback."""
