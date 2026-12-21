@@ -30,6 +30,7 @@ from langchain_text_splitters.json import RecursiveJsonSplitter
 from langchain_text_splitters.jsx import JSFrameworkTextSplitter
 from langchain_text_splitters.markdown import (
     ExperimentalMarkdownSyntaxTextSplitter,
+    LineType,
     MarkdownHeaderTextSplitter,
 )
 from langchain_text_splitters.python import PythonCodeTextSplitter
@@ -4447,3 +4448,41 @@ def test_character_text_splitter_chunk_size_effect(
         keep_separator=False,
     )
     assert splitter.split_text(text) == expected
+
+
+def test_markdown_aggregate_lines_with_trailing_newline() -> None:
+    """A chunk whose content ends in a newline must not raise `IndexError`."""
+    splitter = MarkdownHeaderTextSplitter(
+        headers_to_split_on=[("#", "Header 1"), ("##", "Header 2")],
+        strip_headers=False,
+    )
+    lines: list[LineType] = [
+        {"content": "# Title\n", "metadata": {"Header 1": "Title"}},
+        {
+            "content": "## Section",
+            "metadata": {"Header 1": "Title", "Header 2": "Section"},
+        },
+    ]
+
+    docs = splitter.aggregate_lines_to_chunks(lines)
+
+    assert [doc.page_content for doc in docs] == ["# Title\n", "## Section"]
+
+
+def test_markdown_aggregate_lines_merges_header_line() -> None:
+    """A header-only chunk still absorbs its deeper sub-section."""
+    splitter = MarkdownHeaderTextSplitter(
+        headers_to_split_on=[("#", "Header 1"), ("##", "Header 2")],
+        strip_headers=False,
+    )
+    lines: list[LineType] = [
+        {"content": "# Title", "metadata": {"Header 1": "Title"}},
+        {
+            "content": "## Section",
+            "metadata": {"Header 1": "Title", "Header 2": "Section"},
+        },
+    ]
+
+    docs = splitter.aggregate_lines_to_chunks(lines)
+
+    assert [doc.page_content for doc in docs] == ["# Title  \n## Section"]
