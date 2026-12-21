@@ -137,9 +137,15 @@ class TextSplitter(BaseDocumentTransformer, ABC):
                 metadata = copy.deepcopy(metadatas_[i])
                 if self._add_start_index:
                     offset = index + previous_chunk_len - self._chunk_overlap
-                    index = text.find(chunk, max(0, offset))
-                    metadata["start_index"] = index
-                    previous_chunk_len = len(chunk)
+                    start_index = text.find(chunk, max(0, offset))
+                    metadata["start_index"] = start_index
+                    # A chunk that does not appear verbatim in `text` (e.g. after
+                    # whitespace was collapsed) gets -1. Keep searching from the
+                    # last real match so later chunks are not matched to earlier
+                    # occurrences of the same text.
+                    if start_index != -1:
+                        index = start_index
+                        previous_chunk_len = len(chunk)
                 new_doc = Document(page_content=chunk, metadata=metadata)
                 documents.append(new_doc)
         return documents

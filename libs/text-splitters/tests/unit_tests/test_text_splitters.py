@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from langchain_core._api import suppress_langchain_beta_warning
 from langchain_core.documents import Document
+from typing_extensions import override
 
 from langchain_text_splitters import (
     Language,
@@ -4447,3 +4448,43 @@ def test_character_text_splitter_chunk_size_effect(
         keep_separator=False,
     )
     assert splitter.split_text(text) == expected
+
+
+def test_create_documents_start_index_after_unmatched_chunk() -> None:
+    """A chunk missing from the text must not corrupt later `start_index` values."""
+    # "x  y" is merged into "x y", which does not appear verbatim in the text.
+    text = "p q a b x  y a b"
+    splitter = CharacterTextSplitter(
+        separator=" ", chunk_size=3, chunk_overlap=0, add_start_index=True
+    )
+
+    docs = splitter.create_documents([text])
+
+    assert [(d.page_content, d.metadata["start_index"]) for d in docs] == [
+        ("p q", 0),
+        ("a b", 4),
+        ("x y", -1),
+        ("a b", 13),
+    ]
+    for doc in docs:
+        start = doc.metadata["start_index"]
+        if start != -1:
+            assert text[start : start + len(doc.page_content)] == doc.page_content
+
+
+def test_create_documents_start_index_after_missing_first_chunk() -> None:
+    """A missing chunk followed by a present one still locates the latter."""
+
+    class _FixedSplitter(TextSplitter):
+        @override
+        def split_text(self, text: str) -> list[str]:
+            return ["missing_chunk", "world"]
+
+    splitter = _FixedSplitter(chunk_size=20, chunk_overlap=5, add_start_index=True)
+
+    docs = splitter.create_documents(["hello world"])
+
+    assert [(d.page_content, d.metadata["start_index"]) for d in docs] == [
+        ("missing_chunk", -1),
+        ("world", 6),
+    ]
