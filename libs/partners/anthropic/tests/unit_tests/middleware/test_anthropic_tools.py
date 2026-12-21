@@ -2,6 +2,7 @@
 
 import tempfile
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -559,3 +560,60 @@ class TestSystemMessageHandling:
         assert captured_request.system_message is not None
         assert "Existing instructions." in captured_request.system_message.text
         assert custom_prompt in captured_request.system_message.text
+
+
+class TestFilesystemFailedWritesKeepFile:
+    """A failed write must not erase the existing file."""
+
+    @pytest.mark.parametrize(
+        ("command", "extra"),
+        [
+            ("str_replace", {"old_str": "important", "new_str": "bad\ud800"}),
+            ("insert", {"insert_line": 0, "new_str": "bad\ud800"}),
+            ("create", {"file_text": "bad\ud800"}),
+        ],
+    )
+    def test_unencodable_text_keeps_original(
+        self, command: str, extra: dict[str, Any]
+    ) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root) / "notes.txt"
+            target.write_text("important data\n")
+            middleware = FilesystemClaudeTextEditorMiddleware(root_path=root)
+            (file_tool,) = middleware.tools
+
+            result = file_tool.invoke(
+                {
+                    "command": command,
+                    "path": "/notes.txt",
+                    **extra,
+                    "runtime": ToolRuntime(
+                        context=None,
+                        state={},
+                        config={},
+                        stream_writer=lambda _: None,
+                        tool_call_id="tc-atomic",
+                        store=None,
+                    ),
+                }
+            )
+
+            assert isinstance(result, str)
+            assert "encode" in result
+            assert target.read_text() == "important data\n"
+            assert [p.name for p in Path(root).iterdir()] == ["notes.txt"]
+
+    def test_successful_edit_keeps_permissions(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root) / "notes.txt"
+            target.write_text("hello\n")
+            target.chmod(0o640)
+            middleware = FilesystemClaudeTextEditorMiddleware(root_path=root)
+
+            middleware._handle_str_replace(
+                {"path": "/notes.txt", "old_str": "hello", "new_str": "bye"},
+                "tc-perm",
+            )
+
+            assert target.read_text() == "bye\n"
+            assert target.stat().st_mode & 0o777 == 0o640

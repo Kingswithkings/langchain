@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, NotRequired, cast
@@ -116,6 +117,35 @@ def _is_within_allowed_prefix(normalized: str, prefixes: Sequence[str]) -> bool:
         if normalized == prefix_dir or normalized.startswith(f"{prefix_dir}/"):
             return True
     return False
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    """Write `text` to `path` without losing the old contents on failure.
+
+    `Path.write_text` truncates the file before encoding, so an encoding error
+    (for example a character the platform encoding cannot represent) leaves the
+    file empty. Writing to a temporary file in the same directory and swapping
+    it in only after a successful write keeps the original file intact.
+
+    Args:
+        path: Destination file.
+        text: Text to write, encoded the same way as `Path.write_text`.
+    """
+    if not path.exists():
+        # Nothing to lose; a plain write keeps the default file permissions.
+        path.write_text(text)
+        return
+
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        tmp_path.write_text(text)
+        shutil.copymode(path, tmp_path)
+        tmp_path.replace(path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _validate_path(path: str, *, allowed_prefixes: Sequence[str] | None = None) -> str:
@@ -937,7 +967,7 @@ class _FilesystemClaudeFileToolMiddleware(AgentMiddleware):
         full_path.parent.mkdir(parents=True, exist_ok=True)
 
         # Write file
-        full_path.write_text(file_text + "\n")
+        _write_text_atomic(full_path, file_text + "\n")
 
         return Command(
             update={
@@ -974,7 +1004,7 @@ class _FilesystemClaudeFileToolMiddleware(AgentMiddleware):
         new_content = content.replace(old_str, new_str, 1)
 
         # Write back
-        full_path.write_text(new_content)
+        _write_text_atomic(full_path, new_content)
 
         return Command(
             update={
@@ -1019,7 +1049,7 @@ class _FilesystemClaudeFileToolMiddleware(AgentMiddleware):
         new_content = "\n".join(updated_lines)
         if had_trailing_newline:
             new_content += "\n"
-        full_path.write_text(new_content)
+        _write_text_atomic(full_path, new_content)
 
         return Command(
             update={
