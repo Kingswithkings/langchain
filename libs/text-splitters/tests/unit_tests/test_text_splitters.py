@@ -7,7 +7,7 @@ import random
 import re
 import string
 import textwrap
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import pytest
 from langchain_core._api import suppress_langchain_beta_warning
@@ -4447,3 +4447,66 @@ def test_character_text_splitter_chunk_size_effect(
         keep_separator=False,
     )
     assert splitter.split_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("keep_separator", "expected"),
+    [
+        (True, ["one", "alpha two", "beta three"]),
+        ("start", ["one", "alpha two", "beta three"]),
+        ("end", ["one alpha", "two beta", "three"]),
+        (False, ["one", "two", "three"]),
+    ],
+)
+def test_character_text_splitter_regex_with_capturing_groups(
+    keep_separator: bool | Literal["start", "end"],  # noqa: FBT001
+    expected: list[str],
+) -> None:
+    """Capturing groups in a regex separator must not crash or leak group text."""
+    splitter = CharacterTextSplitter(
+        separator="(alpha)|(beta)",
+        is_separator_regex=True,
+        keep_separator=keep_separator,
+        chunk_size=1,
+        chunk_overlap=0,
+    )
+    assert splitter.split_text("one alpha two beta three") == expected
+
+
+def test_character_text_splitter_capturing_groups_match_non_capturing() -> None:
+    """A capturing-group separator splits the same as its non-capturing form."""
+    text = "one alpha two beta three"
+    for keep_separator in (True, False, "start", "end"):
+        capturing = CharacterTextSplitter(
+            separator="(alpha)|(beta)",
+            is_separator_regex=True,
+            keep_separator=keep_separator,
+            chunk_size=1,
+            chunk_overlap=0,
+        )
+        non_capturing = CharacterTextSplitter(
+            separator="(?:alpha)|(?:beta)",
+            is_separator_regex=True,
+            keep_separator=keep_separator,
+            chunk_size=1,
+            chunk_overlap=0,
+        )
+        assert capturing.split_text(text) == non_capturing.split_text(text)
+
+
+def test_recursive_text_splitter_regex_with_capturing_groups() -> None:
+    """`RecursiveCharacterTextSplitter` handles capturing-group separators."""
+    text = "one alpha two beta three"
+    capturing = RecursiveCharacterTextSplitter(
+        separators=["(alpha)|(beta)"],
+        is_separator_regex=True,
+        chunk_size=10,
+        chunk_overlap=0,
+    )
+    non_capturing = RecursiveCharacterTextSplitter(
+        separators=["(?:alpha)|(?:beta)"],
+        is_separator_regex=True,
+        chunk_size=10,
+        chunk_overlap=0,
+    )
+    assert capturing.split_text(text) == non_capturing.split_text(text)

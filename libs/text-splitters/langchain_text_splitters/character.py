@@ -66,9 +66,11 @@ def _split_text_with_regex(
 ) -> list[str]:
     # Now that we have the separator, split the text
     if separator:
+        # Alternating [text, separator, text, ...] pieces built from whole
+        # matches only, so capturing groups inside `separator` never add
+        # extra items (or `None` values) the way `re.split` would.
+        splits_ = _split_keeping_matches(text, separator)
         if keep_separator:
-            # The parentheses in the pattern keep the delimiters in the result.
-            splits_ = re.split(f"({separator})", text)
             splits = (
                 ([splits_[i] + splits_[i + 1] for i in range(0, len(splits_) - 1, 2)])
                 if keep_separator == "end"
@@ -82,10 +84,33 @@ def _split_text_with_regex(
                 else ([splits_[0], *splits])
             )
         else:
-            splits = re.split(separator, text)
+            splits = splits_[::2]
     else:
         splits = list(text)
     return [s for s in splits if s]
+
+
+def _split_keeping_matches(text: str, separator: str) -> list[str]:
+    """Split `text` on `separator`, keeping each full match between the pieces.
+
+    Unlike `re.split`, capturing groups in `separator` do not add extra items
+    to the result.
+
+    Args:
+        text: The text to split.
+        separator: The regex pattern to split on.
+
+    Returns:
+        Alternating text pieces and full separator matches, always starting and
+        ending with a text piece.
+    """
+    pieces: list[str] = []
+    last_end = 0
+    for match in re.finditer(separator, text):
+        pieces.extend((text[last_end : match.start()], match.group(0)))
+        last_end = match.end()
+    pieces.append(text[last_end:])
+    return pieces
 
 
 class RecursiveCharacterTextSplitter(TextSplitter):
