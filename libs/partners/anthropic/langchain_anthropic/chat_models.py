@@ -2740,6 +2740,25 @@ class ChatAnthropic(BaseChatModel):
         elif (
             event.type == "content_block_start"
             and event.content_block is not None
+            and event.content_block.type == "compaction"
+            and getattr(event.content_block, "content", None)
+        ):
+            # On-demand compaction sends the whole block (summary and signature)
+            # on the start event, with no `compaction_delta` events afterward.
+            # Threshold compaction starts with a type-only block and streams the
+            # content in deltas, which are handled below.
+            content_block = {
+                key: value
+                for key, value in event.content_block.model_dump().items()
+                if value is not None
+            }
+            content_block["index"] = event.index
+            message_chunk = AIMessageChunk(content=[content_block])
+            block_start_event = event
+
+        elif (
+            event.type == "content_block_start"
+            and event.content_block is not None
             and event.content_block.type in ("text", "thinking")
         ):
             # Anthropic can place the opening content of a text or thinking block
@@ -3631,6 +3650,9 @@ def _documents_in_params(params: dict) -> bool:
 
 
 def _compact_in_params(params: dict) -> bool:
+    # On-demand compaction is requested with a top-level `compaction` parameter.
+    if params.get("compaction"):
+        return True
     edits = params.get("context_management", {}).get("edits") or []
 
     return any("compact" in (edit.get("type") or "") for edit in edits)

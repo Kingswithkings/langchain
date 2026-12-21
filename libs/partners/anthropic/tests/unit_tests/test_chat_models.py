@@ -56,6 +56,7 @@ from langchain_anthropic._sdk_compat import _unsupported_sampling_params
 from langchain_anthropic._version import __version__
 from langchain_anthropic.chat_models import (
     _TOOL_CALL_ID_PATTERN,
+    _compact_in_params,
     _create_usage_metadata,
     _drop_unsupported_root_composition_tools,
     _finish_reason_fields,
@@ -7199,3 +7200,70 @@ def test_sdk_client_with_http_client_raises(sdk_field: str, http_field: str) -> 
         ChatAnthropic(
             model=MODEL_NAME, **{sdk_field: sdk_client, http_field: http_client}
         )
+
+
+def _compaction_stream_events(*, whole_block_on_start: bool) -> list[Any]:
+    from anthropic.types.beta import (
+        BetaCompactionBlock,
+        BetaCompactionContentBlockDelta,
+        BetaRawContentBlockDeltaEvent,
+        BetaRawContentBlockStartEvent,
+        BetaRawContentBlockStopEvent,
+    )
+
+    if whole_block_on_start:
+        # On-demand compaction: the whole block rides the start event.
+        start_block = BetaCompactionBlock(
+            type="compaction", content="Summary of the chat.", signature="sig-1"
+        )
+        deltas: list[Any] = []
+    else:
+        # Threshold compaction: type-only start, content in a delta.
+        start_block = BetaCompactionBlock(type="compaction")
+        deltas = [
+            BetaRawContentBlockDeltaEvent(
+                delta=BetaCompactionContentBlockDelta(
+                    type="compaction_delta", content="Summary of the chat."
+                ),
+                index=0,
+                type="content_block_delta",
+            )
+        ]
+    return [
+        BetaRawContentBlockStartEvent(
+            content_block=start_block, index=0, type="content_block_start"
+        ),
+        *deltas,
+        BetaRawContentBlockStopEvent(index=0, type="content_block_stop"),
+    ]
+
+
+@pytest.mark.parametrize("whole_block_on_start", [True, False])
+def test_stream_keeps_compaction_block(*, whole_block_on_start: bool) -> None:
+    """Streaming yields exactly one compaction block for both event shapes."""
+    llm = ChatAnthropic(model=MODEL_NAME)  # type: ignore[call-arg]
+    events = _compaction_stream_events(whole_block_on_start=whole_block_on_start)
+
+    aggregate = _aggregate_anthropic_events(llm, events, coerce_content_to_string=False)
+
+    assert aggregate is not None
+    assert isinstance(aggregate.content, list)
+    blocks = [
+        block
+        for block in aggregate.content
+        if isinstance(block, dict) and block.get("type") == "compaction"
+    ]
+    assert len(blocks) == 1
+    assert blocks[0]["content"] == "Summary of the chat."
+    assert blocks[0]["index"] == 0
+    if whole_block_on_start:
+        assert blocks[0]["signature"] == "sig-1"
+
+
+def test_compact_in_params_detects_top_level_compaction() -> None:
+    """The top-level `compaction` parameter keeps streamed content structured."""
+    assert _compact_in_params({"compaction": {"type": "summarize"}})
+    assert _compact_in_params(
+        {"context_management": {"edits": [{"type": "compact_20260112"}]}}
+    )
+    assert not _compact_in_params({})
