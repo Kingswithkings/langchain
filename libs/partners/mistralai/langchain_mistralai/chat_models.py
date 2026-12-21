@@ -8,6 +8,7 @@ import re
 import ssl
 import uuid
 from collections.abc import Callable, Sequence  # noqa: TC003
+from contextlib import AsyncExitStack, ExitStack
 from operator import itemgetter
 from typing import (
     TYPE_CHECKING,
@@ -118,7 +119,13 @@ def _create_retry_decorator(
     run_manager: AsyncCallbackManagerForLLMRun | CallbackManagerForLLMRun | None = None,
 ) -> Callable[[Any], Any]:
     """Return a tenacity retry decorator, preconfigured to handle exceptions."""
-    errors = [httpx.RequestError, httpx.StreamError]
+    # Transient failures: network errors, rate limits (429) and server errors (5xx).
+    errors = [
+        httpx.RequestError,
+        httpx.StreamError,
+        MistralAIRateLimitError,
+        MistralAIAPIError,
+    ]
     return create_base_retry_decorator(
         error_types=errors, max_retries=llm.max_retries, run_manager=run_manager
     )
@@ -310,16 +317,31 @@ async def _araise_on_error(response: httpx.Response) -> None:
         )
 
 
-async def _aiter_sse(
+async def _aopen_sse(
     event_source_mgr: AbstractAsyncContextManager[EventSource],
 ) -> AsyncIterator[dict]:
-    """Iterate over the server-sent events."""
-    async with event_source_mgr as event_source:
+    """Open a server-sent event stream and return an iterator over its events.
+
+    The connection is opened and its status checked before returning, so that
+    connection failures and error responses can be retried. Once events start
+    flowing, errors are not retried, to avoid repeating streamed output.
+    """
+    stack = AsyncExitStack()
+    try:
+        event_source = await stack.enter_async_context(event_source_mgr)
         await _araise_on_error(event_source.response)
-        async for event in event_source.aiter_sse():
-            if event.data == "[DONE]":
-                return
-            yield event.json()
+    except BaseException:
+        await stack.aclose()
+        raise
+
+    async def _iter_events() -> AsyncIterator[dict]:
+        async with stack:
+            async for event in event_source.aiter_sse():
+                if event.data == "[DONE]":
+                    return
+                yield event.json()
+
+    return _iter_events()
 
 
 async def acompletion_with_retry(
@@ -339,7 +361,7 @@ async def acompletion_with_retry(
             event_source = aconnect_sse(
                 llm.async_client, "POST", "/chat/completions", json=kwargs
             )
-            return _aiter_sse(event_source)
+            return await _aopen_sse(event_source)
         response = await llm.async_client.post(url="/chat/completions", json=kwargs)
         await _araise_on_error(response)
         return response.json()
@@ -757,12 +779,22 @@ class ChatMistralAI(BaseChatModel):
                 kwargs["stream"] = False
             stream = kwargs["stream"]
             if stream:
+                # Open the connection and check its status here, inside the
+                # retry, rather than lazily when the caller starts iterating.
+                stack = ExitStack()
+                try:
+                    event_source = stack.enter_context(
+                        connect_sse(
+                            self.client, "POST", "/chat/completions", json=kwargs
+                        )
+                    )
+                    _raise_on_error(event_source.response)
+                except BaseException:
+                    stack.close()
+                    raise
 
                 def iter_sse() -> Iterator[dict]:
-                    with connect_sse(
-                        self.client, "POST", "/chat/completions", json=kwargs
-                    ) as event_source:
-                        _raise_on_error(event_source.response)
+                    with stack:
                         for event in event_source.iter_sse():
                             if event.data == "[DONE]":
                                 return

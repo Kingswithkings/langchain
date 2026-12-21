@@ -1,7 +1,7 @@
 """Test MistralAI Chat API wrapper."""
 
 import os
-from collections.abc import AsyncGenerator, Generator, Iterator
+from collections.abc import AsyncGenerator, Callable, Generator, Iterator
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock, patch
 
@@ -36,6 +36,8 @@ if TYPE_CHECKING:
 from langchain_mistralai._compat import _convert_to_v1_from_mistral
 from langchain_mistralai.chat_models import (  # type: ignore[import]
     ChatMistralAI,
+    MistralAIInvalidRequestError,
+    MistralAIRateLimitError,
     _araise_on_error,
     _convert_chunk_to_message_chunk,
     _convert_message_to_mistral_chat_message,
@@ -1456,3 +1458,120 @@ def test_reasoning_effort_passed_to_client() -> None:
     ) as mock_completion:
         llm.invoke("Hello")
     assert mock_completion.call_args.kwargs["reasoning_effort"] == "high"
+
+
+_OK_COMPLETION = {
+    "choices": [
+        {
+            "message": {"role": "assistant", "content": "Hello!"},
+            "finish_reason": "stop",
+        }
+    ],
+    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+}
+
+_OK_SSE = (
+    'data: {"choices": [{"index": 0, "delta": {"role": "assistant", '
+    '"content": "Hello!"}, "finish_reason": "stop"}]}\n\n'
+    "data: [DONE]\n\n"
+)
+
+
+def _scripted_handler(
+    statuses: list[int], *, stream: bool
+) -> tuple[Callable[[httpx.Request], httpx.Response], list[int]]:
+    """Return a transport handler replying with `statuses`, then success."""
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        if len(calls) <= len(statuses):
+            return httpx.Response(statuses[len(calls) - 1], request=request, text="x")
+        if stream:
+            return httpx.Response(
+                200,
+                request=request,
+                headers={"content-type": "text/event-stream"},
+                text=_OK_SSE,
+            )
+        return httpx.Response(200, request=request, json=_OK_COMPLETION)
+
+    return handler, calls
+
+
+@pytest.fixture
+def _no_retry_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skip tenacity's backoff sleeps."""
+    monkeypatch.setattr("tenacity.nap.time.sleep", lambda _: None)
+
+    async def _no_sleep(_: float) -> None:
+        return None
+
+    monkeypatch.setattr("tenacity.asyncio._portable_async_sleep", _no_sleep)
+
+
+@pytest.mark.usefixtures("_no_retry_wait")
+@pytest.mark.parametrize("status_code", [429, 500, 503])
+def test_invoke_retries_rate_limit_and_server_errors(status_code: int) -> None:
+    handler, calls = _scripted_handler([status_code], stream=False)
+    llm = ChatMistralAI(max_retries=3)
+    llm.client = httpx.Client(
+        base_url="https://api.mistral.ai/v1", transport=httpx.MockTransport(handler)
+    )
+
+    assert llm.invoke("Hello").content == "Hello!"
+    assert len(calls) == 2
+
+
+@pytest.mark.usefixtures("_no_retry_wait")
+def test_invoke_does_not_retry_client_errors() -> None:
+    handler, calls = _scripted_handler([400], stream=False)
+    llm = ChatMistralAI(max_retries=3)
+    llm.client = httpx.Client(
+        base_url="https://api.mistral.ai/v1", transport=httpx.MockTransport(handler)
+    )
+
+    with pytest.raises(MistralAIInvalidRequestError):
+        llm.invoke("Hello")
+    assert len(calls) == 1
+
+
+@pytest.mark.usefixtures("_no_retry_wait")
+def test_stream_retries_before_first_chunk() -> None:
+    handler, calls = _scripted_handler([429, 503], stream=True)
+    llm = ChatMistralAI(max_retries=3)
+    llm.client = httpx.Client(
+        base_url="https://api.mistral.ai/v1", transport=httpx.MockTransport(handler)
+    )
+
+    content = "".join(str(chunk.content) for chunk in llm.stream("Hello"))
+
+    assert content == "Hello!"
+    assert len(calls) == 3
+
+
+@pytest.mark.usefixtures("_no_retry_wait")
+async def test_astream_retries_before_first_chunk() -> None:
+    handler, calls = _scripted_handler([429], stream=True)
+    llm = ChatMistralAI(max_retries=3)
+    llm.async_client = httpx.AsyncClient(
+        base_url="https://api.mistral.ai/v1", transport=httpx.MockTransport(handler)
+    )
+
+    content = "".join([str(chunk.content) async for chunk in llm.astream("Hello")])
+
+    assert content == "Hello!"
+    assert len(calls) == 2
+
+
+@pytest.mark.usefixtures("_no_retry_wait")
+def test_stream_gives_up_after_max_retries() -> None:
+    handler, calls = _scripted_handler([429, 429, 429], stream=True)
+    llm = ChatMistralAI(max_retries=2)
+    llm.client = httpx.Client(
+        base_url="https://api.mistral.ai/v1", transport=httpx.MockTransport(handler)
+    )
+
+    with pytest.raises(MistralAIRateLimitError):
+        list(llm.stream("Hello"))
+    assert len(calls) == 2
